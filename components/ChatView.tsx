@@ -39,7 +39,12 @@ export default function ChatView({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const { displayedText, push, finish, reset, isCaughtUp } = useSmoothedText();
+  // The finished reply waits here until the typing animation has shown all of it.
+  const pendingReplyRef = useRef<PendingReply | null>(null);
+  const commitRef = useRef<() => void>(() => {});
+  const { displayedText, push, finish, reset, isCaughtUp } = useSmoothedText({
+    onDrained: () => commitRef.current(),
+  });
 
   const streaming = phase !== "idle";
 
@@ -48,25 +53,28 @@ export default function ChatView({
   }, [messages, displayedText, phase]);
 
   useEffect(() => {
-    if (!pendingReply || !isCaughtUp()) return;
-
-    setMessages((m) => [
-      ...m,
-      {
-        id: `local-a-${Date.now()}`,
-        conversation_id: pendingReply.conversationId,
-        role: "assistant",
-        content: pendingReply.content,
-        citations: pendingReply.citations,
-        contradictions: pendingReply.contradictions,
-        created_at: new Date().toISOString(),
-      },
-    ]);
-    setPendingReply(null);
-    setDraftCitations([]);
-    setPhase("idle");
-    reset();
-  }, [pendingReply, displayedText, isCaughtUp, reset]);
+    commitRef.current = () => {
+      const reply = pendingReplyRef.current;
+      if (!reply) return;
+      pendingReplyRef.current = null;
+      setMessages((m) => [
+        ...m,
+        {
+          id: `local-a-${Date.now()}`,
+          conversation_id: reply.conversationId,
+          role: "assistant",
+          content: reply.content,
+          citations: reply.citations,
+          contradictions: reply.contradictions,
+          created_at: new Date().toISOString(),
+        },
+      ]);
+      setPendingReply(null);
+      setDraftCitations([]);
+      setPhase("idle");
+      reset();
+    };
+  }, [reset]);
 
   const scrollToCitation = (n: number) => {
     document.getElementById(`cite-${n}`)?.scrollIntoView({
@@ -93,6 +101,7 @@ export default function ChatView({
     setError(null);
     setBusy(true);
     reset();
+    pendingReplyRef.current = null;
     setPendingReply(null);
     setDraftCitations([]);
     setPhase("retrieving");
@@ -144,13 +153,15 @@ export default function ChatView({
           if (event.type === "delta") push(event.text);
           if (event.type === "error") throw new Error(event.error);
           if (event.type === "done") {
-            finish();
-            setPendingReply({
+            const reply: PendingReply = {
               content: event.content,
               citations: event.citations,
               contradictions: event.contradictions ?? [],
               conversationId: event.conversationId,
-            });
+            };
+            pendingReplyRef.current = reply;
+            setPendingReply(reply);
+            finish();
             newConversationId = event.conversationId;
           }
         }
@@ -163,6 +174,7 @@ export default function ChatView({
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
       setPhase("idle");
+      pendingReplyRef.current = null;
       setPendingReply(null);
       reset();
     } finally {

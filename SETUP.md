@@ -34,13 +34,15 @@ It is only read server-side, in `lib/supabase/admin.ts`.
 
 ## 2. Apply the database schema
 
-Open the Supabase dashboard → **SQL Editor** → New query. Paste the entire
-contents of `supabase/migrations/0001_init.sql` and run it.
+Open the Supabase dashboard → **SQL Editor**, and run every file in
+`supabase/migrations/` **in order**, one query per file (`0001_init.sql` through
+`0009_query_cache.sql`).
 
-That one script enables `pgvector`, creates the `papers`, `chunks`,
-`conversations`, and `messages` tables, adds row-level security so users only
-ever see their own rows, creates the `match_chunks` similarity-search function,
-and creates the private `papers` storage bucket.
+Together they enable `pgvector`, create the `papers`, `chunks`, `conversations`
+and `messages` tables, add row-level security so users only ever see their own
+rows, create the hybrid `match_chunks` search function (vector + full-text),
+create the private `papers` storage bucket, and add the paper-facts,
+contradiction, query-log and query-cache tables.
 
 If you'd rather use the CLI:
 

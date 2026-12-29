@@ -4,11 +4,20 @@ const BASE_CHARS_PER_SEC = 72;
 const BACKLOG_THRESHOLD = 120;
 const MAX_CATCHUP_MULT = 6;
 
+interface SmoothedTextOptions {
+  /** Called once the stream has finished and every character has been revealed. */
+  onDrained?: () => void;
+}
+
 /**
  * Decouples network text from on-screen rendering. Uses fractional character
  * accumulation and soft word-boundary snapping for a steady, non-chunky reveal.
+ *
+ * The animation runs on requestAnimationFrame and reports completion through
+ * `onDrained`, so callers react to "reply fully shown" from an event rather than
+ * by polling in an effect on every frame.
  */
-export function useSmoothedText() {
+export function useSmoothedText({ onDrained }: SmoothedTextOptions = {}) {
   const [displayedText, setDisplayedText] = useState("");
   const pendingRef = useRef("");
   const displayedLenRef = useRef(0);
@@ -16,6 +25,12 @@ export function useSmoothedText() {
   const rafRef = useRef<number | null>(null);
   const lastFrameRef = useRef<number | null>(null);
   const streamDoneRef = useRef(false);
+  const frameRef = useRef<(now: number) => void>(() => {});
+  const onDrainedRef = useRef(onDrained);
+
+  useEffect(() => {
+    onDrainedRef.current = onDrained;
+  }, [onDrained]);
 
   const stopLoop = useCallback(() => {
     if (rafRef.current != null) {
@@ -23,6 +38,12 @@ export function useSmoothedText() {
       rafRef.current = null;
     }
     lastFrameRef.current = null;
+  }, []);
+
+  // Frames are scheduled through a ref so `tick` can queue the next frame without
+  // referring to itself before it is declared.
+  const schedule = useCallback(() => {
+    rafRef.current = requestAnimationFrame((now) => frameRef.current(now));
   }, []);
 
   const snapToWordBoundary = (text: string, pos: number) => {
@@ -41,6 +62,10 @@ export function useSmoothedText() {
 
       if (backlog <= 0) {
         stopLoop();
+        if (streamDoneRef.current) {
+          streamDoneRef.current = false;
+          onDrainedRef.current?.();
+        }
         return;
       }
 
@@ -55,9 +80,9 @@ export function useSmoothedText() {
       }
 
       charAccRef.current += rate * dt;
-      let chars = Math.floor(charAccRef.current);
+      const chars = Math.floor(charAccRef.current);
       if (chars < 1) {
-        rafRef.current = requestAnimationFrame(tick);
+        schedule();
         return;
       }
 
@@ -71,16 +96,18 @@ export function useSmoothedText() {
 
       displayedLenRef.current = target;
       setDisplayedText(pending.slice(0, target));
-      rafRef.current = requestAnimationFrame(tick);
+      schedule();
     },
-    [stopLoop]
+    [stopLoop, schedule]
   );
 
-  const ensureLoop = useCallback(() => {
-    if (rafRef.current == null) {
-      rafRef.current = requestAnimationFrame(tick);
-    }
+  useEffect(() => {
+    frameRef.current = tick;
   }, [tick]);
+
+  const ensureLoop = useCallback(() => {
+    if (rafRef.current == null) schedule();
+  }, [schedule]);
 
   const push = useCallback(
     (chunk: string) => {
